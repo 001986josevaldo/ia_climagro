@@ -1,0 +1,36 @@
+services:
+  climagro-api:
+    build: .
+    container_name: climagro-api
+    restart: unless-stopped
+    ports:
+      - "8123:8000"
+    environment:
+      - TZ=America/Sao_Paulo
+      - INMET_TOKEN=${INMET_TOKEN}
+      - METEOBLUE_API_KEY=${METEOBLUE_API_KEY}
+      - GROQ_API_KEY=${GROQ_API_KEY}
+    volumes:
+      - climagro_dados:/app/dados
+      - climagro_saidas:/app/saidas
+
+  climagro-cron:
+    build: .
+    container_name: climagro-cron
+    restart: unless-stopped
+    environment:
+      - TZ=America/Sao_Paulo
+      - INMET_TOKEN=${INMET_TOKEN}
+      - METEOBLUE_API_KEY=${METEOBLUE_API_KEY}
+      - GROQ_API_KEY=${GROQ_API_KEY}
+    volumes:
+      - climagro_dados:/app/dados
+      - climagro_saidas:/app/saidas
+    command: >
+      sh -c "python -c \"import os, shlex; open('/app/env.sh','w').write('\n'.join(f'export {k}={shlex.quote(v)}' for k,v in os.environ.items()))\" &&
+      echo '50 23 * * * . /app/env.sh && cd /app && /usr/local/bin/python /app/main.py >> /proc/1/fd/1 2>&1' | crontab - &&
+      cron -f"
+
+volumes:
+  climagro_dados:
+  climagro_saidas:
