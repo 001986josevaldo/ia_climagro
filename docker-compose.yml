@@ -2,7 +2,7 @@ services:
   climagro-api:
     image: 001986josevaldo/climagro:latest
     ports:
-      - "8000:8000"
+      - "8123:8000"
     environment:
       - TZ=America/Sao_Paulo
       - INMET_TOKEN=${INMET_TOKEN}
