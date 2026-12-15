@@ -1,4 +1,6 @@
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+import os
 
 from banco.banco import BancoBoletins
 
@@ -64,3 +66,20 @@ def listar_historico(
         "estacao_id": estacao.upper(),
         "semanas": banco.listar_historico(estacao, limite),
     }
+
+
+def executar_tarefa_cron():
+    # Coloque aqui a rotina que rodava no container climagro-cron
+    pass
+
+
+@app.get("/api/cron")
+def cron_handler(request: Request):
+    cron_secret = os.environ.get("CRON_SECRET")
+    auth_header = request.headers.get("authorization")
+
+    if not cron_secret or auth_header != f"Bearer {cron_secret}":
+        return JSONResponse(status_code=401, content={"error": "Unauthorized"})
+
+    executar_tarefa_cron()
+    return {"ok": True, "message": "Cron executado com sucesso"}
