@@ -75,9 +75,9 @@ class ColetorClimatico:
         codigo_estacao: str,
         data_fim: date | None = None,
     ) -> dict[str, Any]:
-        """Busca leituras horárias dos últimos 7 dias fechados na API autenticada do INMET."""
+        """Busca leituras horárias dos últimos 7 dias (de D-6 até D) na API do INMET."""
         if data_fim is None:
-            data_fim = date.today() - timedelta(days=1)
+            data_fim = date.today()
 
         data_inicio = data_fim - timedelta(days=6)
         inicio_str = data_inicio.strftime("%Y-%m-%d")
@@ -137,14 +137,20 @@ class ColetorClimatico:
         longitude: float,
         altitude_m: int | None = None,
         timezone: str = "America/Sao_Paulo",
+        data_base: date | None = None,
     ) -> dict[str, Any]:
-        """Busca a previsão diária para os próximos 7 dias no meteoblue (basic-day)."""
+        """Busca a previsão diária para os próximos 7 dias (de D+1 até D+7) no meteoblue."""
+        if data_base is None:
+            data_base = date.today()
+
+        amanha_str = (data_base + timedelta(days=1)).isoformat()
+
         params: dict[str, Any] = {
             "lat": latitude,
             "lon": longitude,
             "apikey": self._meteoblue_api_key,
             "tz": timezone,
-            "forecast_days": 7,
+            "forecast_days": 8,
             "temperature": "C",
             "windspeed": "ms-1",
             "precipitationamount": "mm",
@@ -169,15 +175,19 @@ class ColetorClimatico:
             ) from None
 
         bloco_diario = dados.get("data_day", {})
-        datas = bloco_diario.get("time", [])[:7]
+        datas_brutas = bloco_diario.get("time", [])
 
         def _pegar(chave: str, idx: int) -> float | None:
             lista = bloco_diario.get(chave, [])
             return self._to_float(lista[idx]) if idx < len(lista) else None
 
+        indices_futuros = [
+            i for i, dia in enumerate(datas_brutas) if dia >= amanha_str
+        ][:7]
+
         dias = [
             {
-                "data": dia,
+                "data": datas_brutas[i],
                 "temp_max_c": _pegar("temperature_max", i),
                 "temp_min_c": _pegar("temperature_min", i),
                 "temp_media_c": _pegar("temperature_mean", i),
@@ -188,7 +198,7 @@ class ColetorClimatico:
                 "vento_max_ms": _pegar("windspeed_max", i),
                 "vento_medio_ms": _pegar("windspeed_mean", i),
             }
-            for i, dia in enumerate(datas)
+            for i in indices_futuros
         ]
 
         return {
