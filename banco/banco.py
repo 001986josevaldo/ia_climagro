@@ -7,7 +7,7 @@ from typing import Any, Iterator
 
 
 class BancoBoletins:
-    """Gerencia o armazenamento e a busca semanal de boletins climáticos em SQLite."""
+    """Gerencia o armazenamento e a busca diária de boletins climáticos em SQLite."""
 
     def __init__(self, caminho_banco: str = "dados/climagro.db") -> None:
         self.caminho_banco = Path(caminho_banco)
@@ -32,11 +32,10 @@ class BancoBoletins:
         with self._conexao() as conn:
             conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS boletins_semanais (
+                CREATE TABLE IF NOT EXISTS boletins_diarios (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     estacao_id TEXT NOT NULL,
-                    ano INTEGER NOT NULL,
-                    semana_iso INTEGER NOT NULL,
+                    data_referencia TEXT NOT NULL,
                     data_inicio_inmet TEXT NOT NULL,
                     data_fim_inmet TEXT NOT NULL,
                     data_inicio_meteoblue TEXT NOT NULL,
@@ -50,27 +49,27 @@ class BancoBoletins:
                     modelo_ia TEXT,
                     criado_em TEXT NOT NULL,
                     atualizado_em TEXT NOT NULL,
-                    UNIQUE (estacao_id, ano, semana_iso)
+                    UNIQUE (estacao_id, data_referencia)
                 )
                 """
             )
             conn.execute(
                 """
-                CREATE INDEX IF NOT EXISTS idx_boletins_busca_data
-                ON boletins_semanais (estacao_id, data_inicio_inmet, data_fim_inmet)
+                CREATE INDEX IF NOT EXISTS idx_boletins_diarios_busca
+                ON boletins_diarios (estacao_id, data_referencia DESC)
                 """
             )
 
     @staticmethod
-    def _parse_data(valor: str) -> date:
-        """Aceita datas nos formatos YYYY-MM-DD ou DD/MM/YYYY."""
+    def _parse_data_iso(valor: str) -> date:
+        """Valida e converte datas estritamente no formato ISO (YYYY-MM-DD)."""
         texto = valor.strip()
-        for formato in ("%Y-%m-%d", "%d/%m/%Y"):
-            try:
-                return datetime.strptime(texto, formato).date()
-            except ValueError:
-                continue
-        raise ValueError(f"Formato de data inválido: {valor!r}. Use YYYY-MM-DD ou DD/MM/YYYY.")
+        try:
+            return date.fromisoformat(texto)
+        except ValueError as exc:
+            raise ValueError(
+                f"Formato de data inválido: {valor!r}. Use o formato ISO YYYY-MM-DD."
+            ) from exc
 
     @staticmethod
     def _serializar_linha(
@@ -83,8 +82,7 @@ class BancoBoletins:
         resultado: dict[str, Any] = {
             "id": row["id"],
             "estacao_id": row["estacao_id"],
-            "ano": row["ano"],
-            "semana_iso": row["semana_iso"],
+            "data_referencia": row["data_referencia"],
             "data_inicio_inmet": row["data_inicio_inmet"],
             "data_fim_inmet": row["data_fim_inmet"],
             "data_inicio_meteoblue": row["data_inicio_meteoblue"],
@@ -122,23 +120,27 @@ class BancoBoletins:
         observado: dict[str, Any] | None = None,
         previsao: dict[str, Any] | None = None,
         modelo_ia: str | None = None,
+        data_referencia: str | None = None,
     ) -> dict[str, Any]:
-        """Salva ou atualiza os boletins (INMET e meteoblue) da semana de referência."""
-        dt_ini_inmet = self._parse_data(data_inicio_inmet)
-        dt_fim_inmet = self._parse_data(data_fim_inmet)
-        dt_ini_mb = self._parse_data(data_inicio_meteoblue)
-        dt_fim_mb = self._parse_data(data_fim_meteoblue)
+        """Salva ou atualiza os boletins (INMET e meteoblue) da data de referência (YYYY-MM-DD)."""
+        dt_ini_inmet = self._parse_data_iso(data_inicio_inmet)
+        dt_fim_inmet = self._parse_data_iso(data_fim_inmet)
+        dt_ini_mb = self._parse_data_iso(data_inicio_meteoblue)
+        dt_fim_mb = self._parse_data_iso(data_fim_meteoblue)
+        dt_ref = (
+            self._parse_data_iso(data_referencia)
+            if data_referencia is not None
+            else dt_fim_inmet
+        )
 
-        iso = dt_fim_inmet.isocalendar()
-        ano = iso.year
-        semana_iso = iso.week
+        data_ref_iso = dt_ref.isoformat()
         agora = datetime.now().isoformat(timespec="seconds")
 
         with self._conexao() as conn:
             conn.execute(
                 """
-                INSERT INTO boletins_semanais (
-                    estacao_id, ano, semana_iso,
+                INSERT INTO boletins_diarios (
+                    estacao_id, data_referencia,
                     data_inicio_inmet, data_fim_inmet,
                     data_inicio_meteoblue, data_fim_meteoblue,
                     boletim_inmet, boletim_meteoblue,
@@ -146,8 +148,8 @@ class BancoBoletins:
                     observado_json, previsao_json,
                     modelo_ia, criado_em, atualizado_em
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(estacao_id, ano, semana_iso) DO UPDATE SET
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(estacao_id, data_referencia) DO UPDATE SET
                     data_inicio_inmet = excluded.data_inicio_inmet,
                     data_fim_inmet = excluded.data_fim_inmet,
                     data_inicio_meteoblue = excluded.data_inicio_meteoblue,
@@ -163,8 +165,7 @@ class BancoBoletins:
                 """,
                 (
                     estacao_id.upper(),
-                    ano,
-                    semana_iso,
+                    data_ref_iso,
                     dt_ini_inmet.isoformat(),
                     dt_fim_inmet.isoformat(),
                     dt_ini_mb.isoformat(),
@@ -181,26 +182,9 @@ class BancoBoletins:
                 ),
             )
 
-        salvo = self.buscar_por_semana(estacao_id, ano, semana_iso)
+        salvo = self.buscar_por_data(estacao_id, data_ref_iso)
         assert salvo is not None
         return salvo
-
-    def buscar_por_semana(
-        self,
-        estacao_id: str,
-        ano: int,
-        semana_iso: int,
-        incluir_dados_brutos: bool = False,
-    ) -> dict[str, Any] | None:
-        with self._conexao() as conn:
-            row = conn.execute(
-                """
-                SELECT * FROM boletins_semanais
-                WHERE estacao_id = ? AND ano = ? AND semana_iso = ?
-                """,
-                (estacao_id.upper(), ano, semana_iso),
-            ).fetchone()
-        return self._serializar_linha(row, incluir_dados_brutos)
 
     def buscar_por_data(
         self,
@@ -208,16 +192,13 @@ class BancoBoletins:
         data_referencia: str,
         incluir_dados_brutos: bool = False,
     ) -> dict[str, Any] | None:
-        """Busca a edição semanal cujo período observado (INMET) contém a data informada."""
-        data_iso = self._parse_data(data_referencia).isoformat()
+        """Busca o boletim diário pela data exata no formato ISO (YYYY-MM-DD)."""
+        data_iso = self._parse_data_iso(data_referencia).isoformat()
         with self._conexao() as conn:
             row = conn.execute(
                 """
-                SELECT * FROM boletins_semanais
-                WHERE estacao_id = ?
-                  AND ? BETWEEN data_inicio_inmet AND data_fim_inmet
-                ORDER BY ano DESC, semana_iso DESC
-                LIMIT 1
+                SELECT * FROM boletins_diarios
+                WHERE estacao_id = ? AND data_referencia = ?
                 """,
                 (estacao_id.upper(), data_iso),
             ).fetchone()
@@ -231,9 +212,9 @@ class BancoBoletins:
         with self._conexao() as conn:
             row = conn.execute(
                 """
-                SELECT * FROM boletins_semanais
+                SELECT * FROM boletins_diarios
                 WHERE estacao_id = ?
-                ORDER BY ano DESC, semana_iso DESC
+                ORDER BY data_referencia DESC
                 LIMIT 1
                 """,
                 (estacao_id.upper(),),
@@ -243,21 +224,20 @@ class BancoBoletins:
     def listar_historico(
         self,
         estacao_id: str,
-        limite: int = 12,
+        limite: int = 30,
     ) -> list[dict[str, Any]]:
         with self._conexao() as conn:
             rows = conn.execute(
                 """
-                SELECT id, estacao_id, ano, semana_iso,
+                SELECT id, estacao_id, data_referencia,
                        data_inicio_inmet, data_fim_inmet,
                        data_inicio_meteoblue, data_fim_meteoblue,
                        modelo_ia, criado_em, atualizado_em
-                FROM boletins_semanais
+                FROM boletins_diarios
                 WHERE estacao_id = ?
-                ORDER BY ano DESC, semana_iso DESC
+                ORDER BY data_referencia DESC
                 LIMIT ?
                 """,
                 (estacao_id.upper(), limite),
             ).fetchall()
         return [dict(row) for row in rows]
-
