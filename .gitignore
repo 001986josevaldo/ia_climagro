@@ -2,3 +2,4 @@
 dados/
 venv/
 saidas/
+*__pycache__/
